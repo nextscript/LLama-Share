@@ -43,7 +43,7 @@ If the MSVC runtime is missing on another computer, run `vc_redist.x64.exe` from
 
 ### Automatically on GitHub
 
-`.github/workflows/build.yml` builds on every push to `main` or `master`, on pull requests, on `v*` tags and on demand (**Actions → Build → Run workflow**). The ZIPs for Windows (x64), Linux (x64, glibc 2.39 or later, e.g. Ubuntu 24.04) and macOS (Apple Silicon, macOS 13 or later) are then listed under **Artifacts** of that run.
+`.github/workflows/build.yml` builds on pull requests, on `v*` tags and on demand (**Actions → Build → Run workflow**). The ZIPs for Windows (x64), Linux (x64, glibc 2.39 or later, e.g. Ubuntu 24.04) and macOS (Apple Silicon, macOS 13 or later) are then listed under **Artifacts** of that run.
 
 A `v*` tag also publishes a [release](https://github.com/nextscript/LLama-Share/releases) with all three ZIPs, provided all builds and tests pass. First set the same version in `CMakeLists.txt`, then:
 
