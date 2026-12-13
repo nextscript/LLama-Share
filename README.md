@@ -2,6 +2,8 @@
   <img src="logo.png" alt="Header">
 </p>
 
+[![latest release](https://img.shields.io/github/v/release/nextscript/LLama-Share)](https://github.com/nextscript/LLama-Share/releases/latest)
+
 # Llama Share
 
 Shares a running llama.cpp model via a one-time link. The guest uses it in Pi or Oh My Pi through a local, OpenAI-compatible API. Requests travel directly between the two computers over an encrypted WebRTC DataChannel.
