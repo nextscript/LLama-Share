@@ -25,6 +25,13 @@ If the MSVC runtime is missing on another computer, run `vc_redist.x64.exe` from
 
 `.github/workflows/build.yml` builds on every push to `main` or `master`, on pull requests, on `v*` tags and on demand (**Actions → Build → Run workflow**). The ZIPs for Windows (x64), Linux (x64, glibc 2.39 or later, e.g. Ubuntu 24.04) and macOS (Apple Silicon, macOS 13 or later) are then listed under **Artifacts** of that run.
 
+A `v*` tag also publishes a [release](https://github.com/nextscript/LLama-Share/releases) with all three ZIPs, provided all builds and tests pass. First set the same version in `CMakeLists.txt`, then:
+
+```powershell
+git tag v0.1.0
+git push origin v0.1.0
+```
+
 The macOS app is not notarized. After unpacking, run `xattr -dr com.apple.quarantine LlamaShare` once. The command-line programs are in `LlamaShare.app/Contents/MacOS`.
 
 ## Trying it out on one computer
