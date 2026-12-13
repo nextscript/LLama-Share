@@ -40,12 +40,13 @@ public:
         }
     }
 
-    QTcpServer server;
     QList<QTcpSocket *> held;
     QList<QByteArray> chats;
     bool hold = false;
     int aborted = 0;
     QByteArray payload = R"({"choices":[{"message":{"content":"ok"}}]})";
+    // Last, so that it is destroyed first: its sockets still report their disconnect to held.
+    QTcpServer server;
 
 private:
     void handle(QTcpSocket *socket, QByteArray &buffer)
