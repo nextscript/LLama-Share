@@ -1,3 +1,5 @@
+<p align="center"><img src="https://raw.githubusercontent.com/nextscript/LLama-Share/refs/heads/main/icon.png" width="350" height="350"></p>
+
 # Llama Share
 
 Shares a running llama.cpp model via a one-time link. The guest uses it in Pi or Oh My Pi through a local, OpenAI-compatible API. Requests travel directly between the two computers over an encrypted WebRTC DataChannel. Specification: [Llama_Share_Implementation.md](Llama_Share_Implementation.md)
