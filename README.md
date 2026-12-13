@@ -2,6 +2,7 @@
 
 Shares a running llama.cpp model via a one-time link. The guest uses it in Pi or Oh My Pi through a local, OpenAI-compatible API. Requests travel directly between the two computers over an encrypted WebRTC DataChannel. Specification: [Llama_Share_Implementation.md](Llama_Share_Implementation.md)
 
+
 ## Building
 
 Requirements: Visual Studio 2022 (Build Tools, C++), CMake 3.24 or later, Ninja, Git and Qt 6 with WebSockets. CMake downloads libdatachannel and MbedTLS on the first run.
@@ -20,6 +21,19 @@ The finished programs are then in `dist\` and, packed for sharing, in `LlamaShar
 | `Start Pi.cmd` | Starts Pi on the guest with the shared model |
 
 If the MSVC runtime is missing on another computer, run `vc_redist.x64.exe` from the same folder there once.
+
+<h2>Screenshots</h2>
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="screenshots/host.PNG" width="100%">
+    </td>
+    <td width="50%" align="center">
+      <img src="screenshots/client.PNG" width="100%">
+    </td>
+  </tr>
+</table>
 
 ### Automatically on GitHub
 
