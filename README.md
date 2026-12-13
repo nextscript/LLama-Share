@@ -84,3 +84,7 @@ You can use your own TURN server via `--ice-servers file.json` or in the app's s
 | `src/cli` | Command line |
 | `guest` | Start script for Pi on the guest |
 | `tests` | Unit tests, end-to-end tests with real WebRTC and TURN, UI tests |
+
+## License
+
+[MIT](LICENSE)
