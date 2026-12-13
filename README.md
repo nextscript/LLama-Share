@@ -1,4 +1,6 @@
-<p align="center"><img src="https://raw.githubusercontent.com/nextscript/LLama-Share/refs/heads/main/icon.png" width="350" height="350"></p>
+<p align="center">
+  <img src="logo.png" alt="Header">
+</p>
 
 # Llama Share
 
