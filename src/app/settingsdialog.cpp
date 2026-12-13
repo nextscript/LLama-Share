@@ -1,0 +1,202 @@
+#include "settingsdialog.h"
+
+#include "invitation.h"
+#include "theme.h"
+
+#include <QCheckBox>
+#include <QCoreApplication>
+#include <QDir>
+#include <QFormLayout>
+#include <QLineEdit>
+#include <QSettings>
+#include <QSpinBox>
+#include <QTabWidget>
+#include <QUrl>
+
+namespace {
+
+// Register llamashare:// links for the current user account.
+#ifdef Q_OS_WIN
+constexpr char SchemeKey[] = "HKEY_CURRENT_USER\\Software\\Classes\\llamashare";
+
+QString openCommand()
+{
+    return QStringLiteral("\"%1\" \"%2\"")
+        .arg(QDir::toNativeSeparators(QCoreApplication::applicationFilePath()), QStringLiteral("%1"));
+}
+
+bool schemeRegistered()
+{
+    const QSettings key(QString::fromLatin1(SchemeKey), QSettings::NativeFormat);
+    return key.value(QStringLiteral("shell/open/command/.")).toString() == openCommand();
+}
+
+void setSchemeRegistered(bool on)
+{
+    QSettings key(QString::fromLatin1(SchemeKey), QSettings::NativeFormat);
+    if (!on) {
+        key.remove(QString());
+        return;
+    }
+    key.setValue(QStringLiteral("."), QStringLiteral("URL:Llama Share"));
+    key.setValue(QStringLiteral("URL Protocol"), QString());
+    key.setValue(QStringLiteral("shell/open/command/."), openCommand());
+}
+#else
+bool schemeRegistered() { return false; }
+void setSchemeRegistered(bool) {}
+#endif
+
+QFormLayout *addTab(QTabWidget *tabs, const QString &title)
+{
+    auto *page = new QWidget;
+    auto *form = new QFormLayout(page);
+    form->setContentsMargins(4, 16, 4, 4);
+    form->setHorizontalSpacing(16);
+    form->setVerticalSpacing(10);
+    form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    tabs->addTab(page, title);
+    return form;
+}
+
+QLineEdit *edit(const QString &value, bool secret = false)
+{
+    auto *result = new QLineEdit(value);
+    if (secret)
+        result->setEchoMode(QLineEdit::Password);
+    return result;
+}
+
+QSpinBox *spin(int min, int max, int value)
+{
+    auto *result = new QSpinBox;
+    result->setRange(min, max);
+    result->setValue(value);
+    result->setGroupSeparatorShown(max > 65535);
+    return result;
+}
+
+void addHint(QFormLayout *form, const QString &text)
+{
+    QLabel *hint = theme::label(text, "muted");
+    hint->setWordWrap(true);
+    form->addRow(hint);
+}
+
+} // namespace
+
+SettingsDialog::SettingsDialog(const AppSettings &s, QWidget *parent) : QDialog(parent), m_initial(s)
+{
+    setWindowTitle(QStringLiteral("Settings"));
+    setMinimumWidth(500);
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(18, 10, 18, 18);
+    layout->setSpacing(12);
+    auto *tabs = new QTabWidget;
+    layout->addWidget(tabs);
+
+    QFormLayout *host = addTab(tabs, QStringLiteral("Host"));
+    host->addRow(QStringLiteral("Signaling service"), m_signalingUrl = edit(s.signalingUrl));
+    host->addRow(QStringLiteral("Host secret"), m_hostSecret = edit(s.hostSecret, true));
+    host->addRow(QStringLiteral("llama.cpp API key"), m_apiKey = edit(s.apiKey, true));
+    m_apiKey->setObjectName(QStringLiteral("apiKey"));
+    m_apiKeyForGuests = new QCheckBox(QStringLiteral("Also use as a fixed key for guests"));
+    m_apiKeyForGuests->setObjectName(QStringLiteral("apiKeyForGuests"));
+    m_apiKeyForGuests->setToolTip(QStringLiteral("The guest then learns this key. If unchecked, they get a new token for every connection."));
+    m_apiKeyForGuests->setChecked(s.apiKeyForGuests);
+    host->addRow(QString(), m_apiKeyForGuests);
+    host->addRow(QStringLiteral("Context limit (tokens)"), m_context = spin(0, 10'000'000, s.contextTokens));
+    m_context->setSpecialValueText(QStringLiteral("use server value"));
+    host->addRow(QStringLiteral("Output limit (tokens)"), m_output = spin(1, 1'000'000, s.maxOutputTokens));
+    host->addRow(QStringLiteral("Queue slots"), m_queue = spin(0, 64, s.maxQueued));
+    host->addRow(QStringLiteral("Invitation valid (minutes)"), m_inviteMinutes = spin(1, 1440, s.inviteMinutes));
+    addHint(host, QStringLiteral("Signaling on the home network: this computer's IP address, e.g. 192.168.0.200. Otherwise a "
+                                 "wss:// address. Only fill in the secret and key if needed."));
+
+    QFormLayout *client = addTab(tabs, QStringLiteral("Client"));
+    client->addRow(QStringLiteral("Your name shown to the host"), m_guestName = edit(s.guestName));
+    m_guestName->setMaxLength(40);
+    client->addRow(QStringLiteral("Local API port"), m_port = spin(1, 65535, s.clientPort));
+    m_openLinks = new QCheckBox(QStringLiteral("Open llamashare:// links with this app"));
+    m_openLinks->setChecked(schemeRegistered());
+#ifndef Q_OS_WIN
+    m_openLinks->setEnabled(false);
+#endif
+    client->addRow(m_openLinks);
+
+    QFormLayout *ice = addTab(tabs, QStringLiteral("WebRTC"));
+    ice->addRow(QStringLiteral("STUN server"), m_stunUrl = edit(s.stunUrl));
+    ice->addRow(QStringLiteral("TURN server"), m_turnUrl = edit(s.turnUrl));
+    m_turnUrl->setPlaceholderText(QStringLiteral("turn:host:3478"));
+    ice->addRow(QStringLiteral("TURN user"), m_turnUser = edit(s.turnUser));
+    ice->addRow(QStringLiteral("TURN password"), m_turnPassword = edit(s.turnPassword, true));
+    m_relayOnly = new QCheckBox(QStringLiteral("Connect via TURN only"));
+    m_relayOnly->setChecked(s.relayOnly);
+    ice->addRow(m_relayOnly);
+    addHint(ice, QStringLiteral("Leave TURN empty if the signaling service issues TURN credentials. "
+                                "TURN runs over UDP."));
+
+    m_error = theme::label(QString());
+    m_error->setWordWrap(true);
+    theme::setColor(m_error, theme::Red);
+    m_error->hide();
+    layout->addWidget(m_error);
+
+    auto *buttons = new QHBoxLayout;
+    buttons->addWidget(theme::label(QStringLiteral("Takes effect with the next connection."), "muted"));
+    buttons->addStretch();
+    QPushButton *cancel = theme::button(QStringLiteral("Cancel"), "secondary");
+    QPushButton *save = theme::button(QStringLiteral("Save"), "secondary");
+    save->setDefault(true);
+    connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+    connect(save, &QPushButton::clicked, this, &SettingsDialog::accept);
+    buttons->addWidget(cancel);
+    buttons->addWidget(save);
+    layout->addLayout(buttons);
+}
+
+AppSettings SettingsDialog::settings() const
+{
+    AppSettings s = m_initial;
+    s.signalingUrl = completeSignalingUrl(m_signalingUrl->text());
+    if (s.signalingUrl != m_initial.signalingUrl)
+        s.signalingOverride.clear(); // the new input takes precedence
+    s.hostSecret = m_hostSecret->text();
+    s.apiKeyForGuests = m_apiKeyForGuests->isChecked();
+    s.apiKey = m_apiKey->text().trimmed();
+    s.contextTokens = m_context->value();
+    s.maxOutputTokens = m_output->value();
+    s.maxQueued = m_queue->value();
+    s.inviteMinutes = m_inviteMinutes->value();
+    s.guestName = m_guestName->text().simplified();
+    s.clientPort = m_port->value();
+    s.stunUrl = m_stunUrl->text().trimmed();
+    s.turnUrl = m_turnUrl->text().trimmed();
+    s.turnUser = m_turnUser->text().trimmed();
+    s.turnPassword = m_turnPassword->text();
+    s.relayOnly = m_relayOnly->isChecked();
+    return s;
+}
+
+void SettingsDialog::accept()
+{
+    const AppSettings s = settings();
+    QString error;
+    s.iceConfig(&error);
+    if (error.isEmpty() && !isAllowedSignalingUrl(QUrl(s.signalingUrl, QUrl::StrictMode)))
+        error = QStringLiteral("The signaling address must start with wss://. "
+                               "Without encryption (ws://) only private IP addresses on the home network work.");
+    if (error.isEmpty() && s.apiKeyForGuests && !isValidGuestKey(s.apiKey.toUtf8()))
+        error = QStringLiteral("To be used as a fixed key for guests, the llama.cpp API key must not be empty and may only contain the letters A-Z and a-z, digits, - and _.");
+    if (!error.isEmpty()) {
+        const bool grow = m_error->isHidden();
+        m_error->setText(error);
+        m_error->show();
+        if (grow) // make room instead of cutting off the hint text
+            resize(width(), height() + m_error->heightForWidth(m_error->width()) + layout()->spacing());
+        return;
+    }
+    if (m_openLinks->isChecked() != schemeRegistered())
+        setSchemeRegistered(m_openLinks->isChecked());
+    QDialog::accept();
+}

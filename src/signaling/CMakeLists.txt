@@ -1,0 +1,10 @@
+add_library(llamashare_signaling_lib STATIC signalingserver.h signalingserver.cpp)
+llamashare_target(llamashare_signaling_lib)
+target_include_directories(llamashare_signaling_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(llamashare_signaling_lib PUBLIC Qt6::Core Qt6::Network Qt6::WebSockets)
+
+if(LLAMASHARE_BUILD_SIGNALING)
+    add_executable(llamashare-signaling main.cpp)
+    llamashare_target(llamashare-signaling)
+    target_link_libraries(llamashare-signaling PRIVATE llamashare_signaling_lib)
+endif()

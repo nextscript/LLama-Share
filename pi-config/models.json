@@ -1,0 +1,21 @@
+{
+  "providers": {
+    "llama-share": {
+      "baseUrl": "http://127.0.0.1:8787/v1",
+      "api": "openai-completions",
+      "apiKey": "$LLAMA_SHARE_TOKEN",
+      "authHeader": true,
+      "models": [
+        {
+          "id": "Qwen4-35B-A3B-Uncensored",
+          "name": "Qwen4-35B-A3B-Uncensored (Llama Share)",
+          "input": [
+            "text"
+          ],
+          "contextWindow": 512000,
+          "maxTokens": 8192
+        }
+      ]
+    }
+  }
+}
