@@ -112,7 +112,7 @@ void LlamaServer::fetchModels(ModelsCallback callback)
         });
 }
 
-void LlamaServer::fetchContextSize(const QString &model, std::function<void(int)> callback)
+void LlamaServer::fetchProps(const QString &model, std::function<void(int, int)> callback)
 {
     QNetworkRequest props = request(QStringLiteral("/props"));
     QUrl url = props.url();
@@ -121,10 +121,9 @@ void LlamaServer::fetchContextSize(const QString &model, std::function<void(int)
     url.setQuery(query);
     props.setUrl(url);
     get(props, [callback = std::move(callback)](int status, const QByteArray &body, const QString &) {
-        const QJsonObject settings = QJsonDocument::fromJson(body)
-                                         .object()[QLatin1String("default_generation_settings")]
-                                         .toObject();
-        callback(status == 200 ? settings[QLatin1String("n_ctx")].toInt() : 0);
+        const QJsonObject all = status == 200 ? QJsonDocument::fromJson(body).object() : QJsonObject();
+        callback(all[QLatin1String("default_generation_settings")].toObject()[QLatin1String("n_ctx")].toInt(),
+                 all[QLatin1String("total_slots")].toInt());
     });
 }
 

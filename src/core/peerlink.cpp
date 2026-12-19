@@ -10,6 +10,22 @@ using namespace std::chrono_literals;
 namespace {
 constexpr char ChannelLabel[] = "llamashare";
 
+bool isExtraLabel(const QString &label)
+{
+    for (const char *known : {protocol::ControlChannel, protocol::McpChannel, protocol::FileControlChannel,
+                              protocol::FileDataChannel}) {
+        if (label == QLatin1String(known))
+            return true;
+    }
+    return false;
+}
+
+qint64 highWaterMark(const QString &label)
+{
+    return label == QLatin1String(protocol::FileDataChannel) ? protocol::FileHighWaterMark
+                                                             : protocol::HighWaterMark;
+}
+
 rtc::Configuration toRtc(const IceConfig &ice)
 {
     rtc::Configuration config;
@@ -47,6 +63,10 @@ PeerLink::PeerLink(Role role, const IceConfig &ice, const QByteArray &key, QObje
 PeerLink::~PeerLink()
 {
     // resetCallbacks() waits for running callbacks. After that none of them accesses this anymore.
+    for (const auto &channel : std::as_const(m_extra)) {
+        channel->resetCallbacks();
+        channel->close();
+    }
     if (m_channel) {
         m_channel->resetCallbacks();
         m_channel->close();
@@ -102,10 +122,13 @@ void PeerLink::start()
             attachChannel(m_peer->createDataChannel(ChannelLabel));
         } else {
             m_peer->onDataChannel([this](std::shared_ptr<rtc::DataChannel> channel) {
-                // Attach immediately so that no early message is lost. Only one channel counts.
+                // Attach immediately so that no early message is lost. Unknown labels are rejected.
                 QMetaObject::invokeMethod(this, [this, channel] {
-                    if (!m_channel && channel->label() == ChannelLabel)
+                    const QString label = QString::fromStdString(channel->label());
+                    if (!m_channel && label == QLatin1String(ChannelLabel))
                         attachChannel(channel);
+                    else if (m_channel && isExtraLabel(label) && !m_extra.contains(label))
+                        attachExtra(channel);
                     else
                         channel->close();
                 }, Qt::QueuedConnection);
@@ -153,6 +176,71 @@ void PeerLink::attachChannel(std::shared_ptr<rtc::DataChannel> channel)
             }, Qt::QueuedConnection);
         },
         [](std::string) {}); // text messages are not part of the protocol
+}
+
+void PeerLink::openChannel(const QString &label)
+{
+    if (!isOpen() || m_role != Role::Host || m_extra.contains(label))
+        return;
+    try {
+        attachExtra(m_peer->createDataChannel(label.toStdString()));
+    } catch (const std::exception &) {
+        // Inference does not depend on it.
+    }
+}
+
+void PeerLink::attachExtra(std::shared_ptr<rtc::DataChannel> channel)
+{
+    const QString label = QString::fromStdString(channel->label());
+    m_extra.insert(label, channel);
+    const bool file = label == QLatin1String(protocol::FileDataChannel);
+    channel->setBufferedAmountLowThreshold(size_t(file ? protocol::FileLowWaterMark : protocol::LowWaterMark));
+    channel->onBufferedAmountLow([this, label] {
+        QMetaObject::invokeMethod(this, [this, label] { Q_EMIT channelWritable(label); }, Qt::QueuedConnection);
+    });
+    // As with the main channel: opened comes before the first message and is reported once.
+    const auto reported = std::make_shared<bool>(false);
+    const auto handleOpen = [this, label, reported] {
+        QMetaObject::invokeMethod(this, [this, label, reported] {
+            if (!m_finished && !std::exchange(*reported, true))
+                Q_EMIT channelOpened(label);
+        }, Qt::QueuedConnection);
+    };
+    channel->onOpen(handleOpen);
+    if (channel->isOpen())
+        handleOpen();
+    channel->onMessage(
+        [this, label](rtc::binary data) {
+            const QByteArray message(reinterpret_cast<const char *>(data.data()), qsizetype(data.size()));
+            QMetaObject::invokeMethod(this, [this, label, message] {
+                if (!m_finished)
+                    Q_EMIT channelMessage(label, message);
+            }, Qt::QueuedConnection);
+        },
+        [](std::string) {});
+}
+
+bool PeerLink::hasChannel(const QString &label) const
+{
+    const auto channel = m_extra.value(label);
+    return !m_finished && channel && channel->isOpen();
+}
+
+bool PeerLink::canSendOn(const QString &label) const
+{
+    return hasChannel(label) && qint64(m_extra.value(label)->bufferedAmount()) < highWaterMark(label);
+}
+
+bool PeerLink::sendOn(const QString &label, const QByteArray &message)
+{
+    if (!hasChannel(label) || message.size() > protocol::MaxFrameSize)
+        return false;
+    try {
+        m_extra.value(label)->send(reinterpret_cast<const std::byte *>(message.constData()), size_t(message.size()));
+        return true;
+    } catch (const std::exception &) {
+        return false;
+    }
 }
 
 void PeerLink::handleSignal(const QJsonObject &data)

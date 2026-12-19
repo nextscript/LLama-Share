@@ -11,6 +11,7 @@
 #include <QNetworkReply>
 #include <QSignalSpy>
 #include <QTcpServer>
+#include <QTcpSocket>
 #include <QTest>
 
 #include <juice/juice.h>
@@ -132,14 +133,59 @@ private Q_SLOTS:
         llama.reset();
     }
 
+    // A new tunnel address is not reachable at once: keep trying without using up the invitation.
+    void joinWaitsForSignaling()
+    {
+        startSignaling();
+        startHost(hostConfig());
+        auto invitation = Invitation::parse(invite());
+        QVERIFY(invitation);
+        const QUrl service = signalingUrl();
+        QTcpServer gate; // refuses connections at first, then passes them on
+        QVERIFY(gate.listen(QHostAddress::LocalHost));
+        int attempts = 0;
+        connect(&gate, &QTcpServer::newConnection, &gate, [&] {
+            QTcpSocket *in = gate.nextPendingConnection();
+            if (++attempts < 3) {
+                in->abort();
+                in->deleteLater();
+                return;
+            }
+            auto *out = new QTcpSocket(in);
+            connect(in, &QTcpSocket::readyRead, out, [in, out] { out->write(in->readAll()); });
+            connect(out, &QTcpSocket::readyRead, in, [in, out] { in->write(out->readAll()); });
+            out->connectToHost(service.host(), quint16(service.port()));
+        });
+        invitation->signalingUrl.setPort(gate.serverPort());
+        ClientConfig config;
+        config.invitation = invitation->toLink();
+        config.port = 0;
+
+        client->start(config); // on the home network an error is shown at once
+        QTRY_COMPARE(client->state(), ClientSession::State::Disconnected);
+        QCOMPARE(attempts, 1);
+        config.joinPatienceMs = 20000;
+        client->start(config);
+        QTRY_COMPARE_WITH_TIMEOUT(client->state(), ClientSession::State::Connected, 15000);
+        QCOMPARE(attempts, 3);
+        QVERIFY(client->reason().isEmpty());
+        client->stop();
+
+        gate.close();
+        config.joinPatienceMs = 1000; // and does not try forever
+        client->start(config);
+        QTRY_COMPARE_WITH_TIMEOUT(client->state(), ClientSession::State::Disconnected, 10000);
+        QVERIFY(!client->reason().isEmpty());
+    }
+
     void roundTrip()
     {
         connectBoth();
-        QCOMPARE(host->guestName(), QStringLiteral("Test guest"));
+        QCOMPARE(host->guests().value(0)->name(), QStringLiteral("Test guest"));
         QCOMPARE(client->model(), QString::fromLatin1(ModelId));
         QCOMPARE(client->contextTokens(), 4096);
         QTRY_COMPARE(client->path(), PeerLink::Path::Direct);
-        QTRY_COMPARE(host->path(), PeerLink::Path::Direct);
+        QTRY_COMPARE(host->guests().value(0)->path(), PeerLink::Path::Direct);
 
         QNetworkReply *reply = chat(chatBody(false));
         QTRY_VERIFY(reply->isFinished());
@@ -267,7 +313,7 @@ private Q_SLOTS:
     void disconnectGuestThenReinvite()
     {
         connectBoth();
-        host->disconnectGuest();
+        host->disconnectGuest(host->guests().value(0)->id());
         QTRY_COMPARE(client->state(), ClientSession::State::Disconnected);
         QVERIFY(!host->hasGuest());
         QCOMPARE(host->state(), HostSession::State::Active);
@@ -408,7 +454,7 @@ private Q_SLOTS:
         join(*client, invite(), ice);
         QTRY_COMPARE_WITH_TIMEOUT(client->state(), ClientSession::State::Connected, 20000);
         QTRY_COMPARE(client->path(), PeerLink::Path::Relay);
-        QTRY_COMPARE(host->path(), PeerLink::Path::Relay);
+        QTRY_COMPARE(host->guests().value(0)->path(), PeerLink::Path::Relay);
         QNetworkReply *reply = chat(chatBody(false));
         QTRY_VERIFY(reply->isFinished());
         QCOMPARE(status(reply), 200);

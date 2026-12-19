@@ -1,67 +1,75 @@
 #pragma once
 
-#include "appsettings.h"
 #include "hostsession.h"
+#include "modepage.h"
 #include "tunnel.h"
 
-#include <QWidget>
-
+class GuestRow;
+class InvitationRow;
 class SignalingServer;
 class QComboBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
-namespace theme { class PageHeader; }
+namespace theme { class Badge; }
 
-class HostPage : public QWidget
+class HostPage : public ModePage
 {
     Q_OBJECT
 public:
-    explicit HostPage(AppSettings *settings, QWidget *parent = nullptr);
+    explicit HostPage(AppContext *context, QWidget *parent = nullptr);
+    ~HostPage() override;
 
     HostSession *session() { return &m_session; }
     bool isBusy() const;
     void testServer();
 
 Q_SIGNALS:
-    void settingsRequested();
-    void switchRequested();
+    void busyChanged();
 
 private:
     void toggleShare();
     void startShare();
-    void toggleInternet();
+    void startTunnel();
+    void stopTunnel();
     void useTunnel();
+    void applySettings();
+    void applyLimits(HostConfig *config) const;
     void ensureLocalSignaling(const QUrl &url);
     void refresh();
+    void refreshInternet();
+    void refreshGuests();
     void showNotice(const QString &text);
 
-    AppSettings *m_settings;
     LlamaServer m_probe;
     HostSession m_session;
     Tunnel m_tunnel;
     QString m_localSignalingHost;
     SignalingServer *m_localSignaling = nullptr; // only for ws:// on this computer
     QList<LlamaModel> m_models;
-    QDateTime m_inviteExpires;
+    int m_slots = 0;                             // of llama-server, 0 = unknown
     bool m_testing = false;
     bool m_preparing = false;
 
-    theme::PageHeader *m_header;
     QLineEdit *m_server;
     QPushButton *m_test;
     QComboBox *m_model;
-    QPushButton *m_internet;
-    QLabel *m_internetHint;
-    QPushButton *m_invite;
-    QLabel *m_inviteHint;
-    QWidget *m_guestRow;
-    QLabel *m_guestName;
-    QLabel *m_guestPath;
-    QLabel *m_noGuest;
-    QPushButton *m_disconnect;
-    QLabel *m_active;
-    QLabel *m_waiting;
-    QLabel *m_notice;
+    QLabel *m_status;
     QPushButton *m_toggle;
+    QLabel *m_tunnelStatus;
+    QWidget *m_tunnelRow;
+    QLineEdit *m_tunnelUrl;
+    QPushButton *m_internet;
+    QPushButton *m_stopInternet;
+    QLabel *m_internetHint;
+    QLabel *m_guestCount;
+    QPushButton *m_invite;
+    QVBoxLayout *m_guestList;
+    QHash<QString, GuestRow *> m_guestRows;
+    QVBoxLayout *m_invitationList;
+    QHash<QByteArray, InvitationRow *> m_invitationRows;
+    QLabel *m_guestHint;
+    QPushButton *m_mcpSummary;
+    QPushButton *m_filesSummary;
+    QLabel *m_notice;
 };

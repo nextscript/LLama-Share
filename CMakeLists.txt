@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(LlamaShare VERSION 0.1.0 LANGUAGES C CXX)
+project(LlamaShare VERSION 1.0.0 LANGUAGES C CXX)
 
 option(LLAMASHARE_BUILD_APP "Build the desktop app (host and client)" ON)
 option(LLAMASHARE_BUILD_SIGNALING "Build the signaling service" ON)

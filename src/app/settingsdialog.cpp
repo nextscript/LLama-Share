@@ -88,7 +88,7 @@ void addHint(QFormLayout *form, const QString &text)
 SettingsDialog::SettingsDialog(const AppSettings &s, QWidget *parent) : QDialog(parent), m_initial(s)
 {
     setWindowTitle(QStringLiteral("Settings"));
-    setMinimumWidth(500);
+    setMinimumWidth(520);
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(18, 10, 18, 18);
     layout->setSpacing(12);
@@ -108,21 +108,52 @@ SettingsDialog::SettingsDialog(const AppSettings &s, QWidget *parent) : QDialog(
     host->addRow(QStringLiteral("Context limit (tokens)"), m_context = spin(0, 10'000'000, s.contextTokens));
     m_context->setSpecialValueText(QStringLiteral("use server value"));
     host->addRow(QStringLiteral("Output limit (tokens)"), m_output = spin(1, 1'000'000, s.maxOutputTokens));
-    host->addRow(QStringLiteral("Queue slots"), m_queue = spin(0, 64, s.maxQueued));
     host->addRow(QStringLiteral("Invitation valid (minutes)"), m_inviteMinutes = spin(1, 1440, s.inviteMinutes));
     addHint(host, QStringLiteral("Signaling on the home network: this computer's IP address, e.g. 192.168.0.200. Otherwise a "
                                  "wss:// address. Only fill in the secret and key if needed."));
+
+    QFormLayout *limits = addTab(tabs, QStringLiteral("Guests"));
+    limits->addRow(QStringLiteral("Guests at the same time"), m_guests = spin(1, 64, s.maxGuests));
+    m_guests->setObjectName(QStringLiteral("maxGuests"));
+    limits->addRow(QStringLiteral("Parallel requests, all guests"), m_parallel = spin(1, 64, s.parallelRequests));
+    limits->addRow(QStringLiteral("Queue slots per guest"), m_queue = spin(0, 64, s.maxQueued));
+    limits->addRow(QStringLiteral("Queue slots in total"), m_queueTotal = spin(0, 256, s.maxQueuedTotal));
+    limits->addRow(QStringLiteral("Longest wait (minutes)"), m_queueMinutes = spin(1, 1440, s.queueMinutes));
+    m_allowReconnect = new QCheckBox(QStringLiteral("Guests may reconnect without a new invitation"));
+    m_allowReconnect->setChecked(s.allowReconnect);
+    limits->addRow(m_allowReconnect);
+    limits->addRow(QStringLiteral("Keep slot reserved (seconds)"), m_reserve = spin(0, 86400, s.reserveSeconds));
+    limits->addRow(QStringLiteral("Access valid (hours)"), m_credentialHours = spin(1, 720, s.credentialHours));
+    addHint(limits, QStringLiteral("Only increase parallel requests if llama-server runs with the same --parallel value. "
+                                   "A lower guest limit does not disconnect anyone."));
 
     QFormLayout *client = addTab(tabs, QStringLiteral("Client"));
     client->addRow(QStringLiteral("Your name shown to the host"), m_guestName = edit(s.guestName));
     m_guestName->setMaxLength(40);
     client->addRow(QStringLiteral("Local API port"), m_port = spin(1, 65535, s.clientPort));
+    client->addRow(QStringLiteral("Longest pause when reconnecting (s)"), m_reconnectMax = spin(1, 3600, s.reconnectMaxSeconds));
+    client->addRow(QStringLiteral("Fast attempts, then every 5 min"), m_reconnectAttempts = spin(1, 1000, s.reconnectAttempts));
     m_openLinks = new QCheckBox(QStringLiteral("Open llamashare:// links with this app"));
     m_openLinks->setChecked(schemeRegistered());
 #ifndef Q_OS_WIN
     m_openLinks->setEnabled(false);
 #endif
     client->addRow(m_openLinks);
+
+    QFormLayout *files = addTab(tabs, QStringLiteral("Files && MCP"));
+    m_files = new QCheckBox(QStringLiteral("Allow file transfers (each file still has to be accepted)"));
+    m_files->setChecked(s.filesEnabled);
+    files->addRow(m_files);
+    files->addRow(QStringLiteral("Folder for received files"), m_folder = edit(QDir::toNativeSeparators(s.downloadFolder)));
+    files->addRow(QStringLiteral("Largest file (GiB)"), m_maxFile = spin(1, 1 << 20, s.maxFileGiB));
+    files->addRow(QStringLiteral("Transfers at the same time"), m_transfers = spin(1, 16, s.maxTransfers));
+    files->addRow(QStringLiteral("Upload limit (MiB/s)"), m_upload = spin(0, 10000, s.uploadMiBps));
+    m_upload->setSpecialValueText(QStringLiteral("unlimited"));
+    m_keepPartial = new QCheckBox(QStringLiteral("Keep interrupted files to continue them later"));
+    m_keepPartial->setChecked(s.keepPartial);
+    files->addRow(m_keepPartial);
+    files->addRow(QStringLiteral("Delete them after (hours)"), m_partialHours = spin(1, 720, s.partialHours));
+    files->addRow(QStringLiteral("MCP port for local agents"), m_gatewayPort = spin(1, 65535, s.gatewayPort));
 
     QFormLayout *ice = addTab(tabs, QStringLiteral("WebRTC"));
     ice->addRow(QStringLiteral("STUN server"), m_stunUrl = edit(s.stunUrl));
@@ -143,7 +174,7 @@ SettingsDialog::SettingsDialog(const AppSettings &s, QWidget *parent) : QDialog(
     layout->addWidget(m_error);
 
     auto *buttons = new QHBoxLayout;
-    buttons->addWidget(theme::label(QStringLiteral("Takes effect with the next connection."), "muted"));
+    buttons->addWidget(theme::label(QStringLiteral("Addresses and keys take effect with the next connection."), "muted"));
     buttons->addStretch();
     QPushButton *cancel = theme::button(QStringLiteral("Cancel"), "secondary");
     QPushButton *save = theme::button(QStringLiteral("Save"), "secondary");
@@ -175,6 +206,24 @@ AppSettings SettingsDialog::settings() const
     s.turnUser = m_turnUser->text().trimmed();
     s.turnPassword = m_turnPassword->text();
     s.relayOnly = m_relayOnly->isChecked();
+    s.maxGuests = m_guests->value();
+    s.parallelRequests = m_parallel->value();
+    s.maxQueuedTotal = m_queueTotal->value();
+    s.queueMinutes = m_queueMinutes->value();
+    s.allowReconnect = m_allowReconnect->isChecked();
+    s.reserveSeconds = m_reserve->value();
+    s.credentialHours = m_credentialHours->value();
+    s.reconnectMaxSeconds = m_reconnectMax->value();
+    s.reconnectAttempts = m_reconnectAttempts->value();
+    s.filesEnabled = m_files->isChecked();
+    if (const QString folder = QDir::fromNativeSeparators(m_folder->text().trimmed()); QDir::isAbsolutePath(folder))
+        s.downloadFolder = folder;
+    s.maxFileGiB = m_maxFile->value();
+    s.maxTransfers = m_transfers->value();
+    s.uploadMiBps = m_upload->value();
+    s.keepPartial = m_keepPartial->isChecked();
+    s.partialHours = m_partialHours->value();
+    s.gatewayPort = m_gatewayPort->value();
     return s;
 }
 

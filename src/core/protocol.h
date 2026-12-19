@@ -18,6 +18,15 @@ inline constexpr qsizetype MaxFrameSize = 64 * 1024;
 inline constexpr qint64 HighWaterMark = 1024 * 1024;   // no more refilling from here on
 inline constexpr qint64 LowWaterMark = 256 * 1024;
 
+// Additional channels next to the inference channel. The host opens them, and only after both sides
+// have announced the matching feature in their Hello. 0.1.0 announces nothing and never sees them.
+inline constexpr char ControlChannel[] = "llamashare.control.v1";          // JSON objects
+inline constexpr char McpChannel[] = "llamashare.mcp.v1";                  // see mcp/mcppeerbridge.h
+inline constexpr char FileControlChannel[] = "llamashare.file.control.v1"; // see transfer/transferprotocol.h
+inline constexpr char FileDataChannel[] = "llamashare.file.data.v1";
+inline constexpr qint64 FileHighWaterMark = 512 * 1024;  // keeps the shared path free for inference
+inline constexpr qint64 FileLowWaterMark = 128 * 1024;
+
 enum class Type : quint8 {
     Hello = 1,         // JSON: session data
     Request = 2,       // JSON: method, path, length

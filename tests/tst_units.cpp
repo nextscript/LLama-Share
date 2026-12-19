@@ -2,9 +2,14 @@
 #include "iceconfig.h"
 #include "invitation.h"
 #include "llamaserver.h"
+#include "inferencescheduler.h"
 #include "localhttpserver.h"
+#include "mcpconfig.h"
+#include "mcppolicy.h"
 #include "protocol.h"
+#include "reconnectpolicy.h"
 #include "requestfilter.h"
+#include "transferprotocol.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -46,6 +51,15 @@ private Q_SLOTS:
     void filterRejects();
     void agentEntries();
     void httpGuards();
+    void reconnectCredential();
+    void schedulerLimits();
+    void mcpConfigKeepsSecretsApart();
+    void mcpImport();
+    void mcpNames();
+    void mcpArguments();
+    void fileNames_data();
+    void fileNames();
+    void fileFrames();
 };
 
 void UnitTest::protocolRoundTrip()
@@ -253,6 +267,197 @@ void UnitTest::httpGuards()
     QVERIFY(exchange(server, "POST / HTTP/1.1\r\n" + host + auth
                                  + "Content-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n").startsWith("HTTP/1.1 400"));
     QVERIFY(!exchange(server, "OPTIONS / HTTP/1.1\r\n" + host + "Origin: http://x\r\n\r\n").toLower().contains("access-control"));
+}
+
+void UnitTest::reconnectCredential()
+{
+    ReconnectCredential credential;
+    credential.share = QStringLiteral("share");
+    credential.guest = QStringLiteral("guest");
+    credential.signalingUrl = QUrl(QStringLiteral("wss://example.org"));
+    credential.secret = randomToken();
+    credential.expires = QDateTime::currentDateTimeUtc().addSecs(60);
+    QVERIFY(credential.isValid());
+    const auto copy = ReconnectCredential::fromJson(credential.toJson());
+    QVERIFY(copy.isValid());
+    QCOMPARE(copy.token(), credential.token());
+    // Every nonce and the generation change the key, and the token says nothing about it.
+    const QByteArray key = credential.connectionKey(2, "a", "b");
+    QCOMPARE(copy.connectionKey(2, "a", "b"), key);
+    QVERIFY(credential.connectionKey(3, "a", "b") != key);
+    QVERIFY(credential.connectionKey(2, "x", "b") != key);
+    QVERIFY(credential.connectionKey(2, "a", "x") != key);
+    QVERIFY(credential.token() != key);
+    credential.expires = QDateTime::currentDateTimeUtc().addSecs(-1);
+    QVERIFY(!credential.isValid());
+
+    const ReconnectPolicy policy;
+    for (int attempt = 1; attempt <= 10; ++attempt)
+        QVERIFY(policy.delay(attempt) > 0 && policy.delay(attempt) <= policy.maxDelayMs * 3 / 2);
+    QVERIFY(policy.delay(11) > policy.maxDelayMs);
+}
+
+void UnitTest::schedulerLimits()
+{
+    InferenceScheduler scheduler;
+    scheduler.setLimits({1, 1, 2, 600});
+    QObject a, b, c;
+    QStringList started;
+    const auto add = [&](QObject *owner, quint32 id, const QString &name) {
+        const auto admission = scheduler.admit(owner, id);
+        if (admission == InferenceScheduler::Admission::Ok)
+            scheduler.enqueue(owner, id, [&started, name] { started.append(name); }, [] {});
+        return admission;
+    };
+    QCOMPARE(add(&a, 1, QStringLiteral("a1")), InferenceScheduler::Admission::Ok);
+    QTRY_COMPARE(scheduler.active(), 1);
+    QCOMPARE(add(&a, 2, QStringLiteral("a2")), InferenceScheduler::Admission::Ok);
+    QVERIFY(add(&a, 3, QStringLiteral("a3")) != InferenceScheduler::Admission::Ok); // limit per guest
+    QCOMPARE(add(&b, 1, QStringLiteral("b1")), InferenceScheduler::Admission::Ok);
+    QVERIFY(add(&c, 1, QStringLiteral("c1")) == InferenceScheduler::Admission::Full); // limit for all
+    scheduler.releaseAll(&a); // its waiting request must not start any more
+    QTRY_COMPARE(started, QStringList({QStringLiteral("a1"), QStringLiteral("b1")}));
+    scheduler.release(&b, 1);
+    QCOMPARE(scheduler.active(), 0);
+    QCOMPARE(scheduler.waiting(), 0);
+}
+
+void UnitTest::mcpConfigKeepsSecretsApart()
+{
+    McpServerConfig server;
+    server.id = QStringLiteral("files");
+    server.command = QStringLiteral("server");
+    server.args = {QStringLiteral("--a b")};
+    server.env.insert(QStringLiteral("KEY"), QStringLiteral("top-secret"));
+    server.enabled = true;
+    server.share.insert(QStringLiteral("read"), McpShare::Allow);
+    server.share.insert(QStringLiteral("write"), McpShare::Ask);
+    QVERIFY(server.validate().isEmpty());
+    mcpconfig::Secrets secrets;
+    const QByteArray json = mcpconfig::toJson({server}, &secrets);
+    QVERIFY(!json.contains("top-secret"));
+    QCOMPARE(secrets.size(), 1);
+    const auto copy = mcpconfig::fromJson(json, secrets);
+    QCOMPARE(copy.size(), 1);
+    QCOMPARE(copy[0].args, server.args);
+    QCOMPARE(copy[0].env, server.env);
+    QCOMPARE(copy[0].share, server.share);
+    QVERIFY(copy[0].enabled);
+    // Without the secrets it says what is missing.
+    QCOMPARE(mcpconfig::fromJson(json, {})[0].missingSecrets(), QStringList({QStringLiteral("KEY")}));
+
+    server.transport = McpServerConfig::Transport::Http;
+    for (const char *bad : {"http://example.org/mcp", "ftp://127.0.0.1", "https://user:pw@example.org", ""}) {
+        server.url = QString::fromLatin1(bad);
+        QVERIFY(!server.validate().isEmpty());
+    }
+    for (const char *good : {"https://example.org/mcp", "http://127.0.0.1:1234/mcp", "http://192.168.1.5/mcp"}) {
+        server.url = QString::fromLatin1(good);
+        QVERIFY(server.validate().isEmpty());
+    }
+}
+
+void UnitTest::mcpImport()
+{
+    QString error;
+    const auto servers = mcpconfig::import(R"({"mcpServers":{
+        "my files":{"command":"npx","args":["-y","x"],"env":{"A":"b"}},
+        "web":{"type":"http","url":"https://example.org/mcp","headers":{"Authorization":"Bearer x"}},
+        "old":{"type":"sse","url":"https://example.org/sse"}}})", &error);
+    QCOMPARE(servers.size(), 2);
+    QVERIFY(error.contains(QLatin1String("SSE")));
+    QCOMPARE(servers[0].id, QStringLiteral("my-files"));
+    QVERIFY(!servers[0].enabled && !servers[1].enabled);
+    QVERIFY(servers[0].share.isEmpty());
+    QCOMPARE(servers[1].transport, McpServerConfig::Transport::Http);
+    QVERIFY(mcpconfig::import("[]", &error).isEmpty());
+    QVERIFY(!error.isEmpty());
+}
+
+void UnitTest::mcpNames()
+{
+    using mcppolicy::gatewayName;
+    const auto name = [](const char *device, const char *server, const char *tool) {
+        return gatewayName(QString::fromUtf8(device), QString::fromUtf8(server), QString::fromUtf8(tool));
+    };
+    QCOMPARE(name("", "files", "read_file"), QStringLiteral("files__read_file"));
+    QSet<QString> names;
+    const QList<QString> tricky{name("", "a", "b__c"), name("", "a__b", "c"), name("a", "b", "c"), name("", "a", "b.c"),
+                                name("", "a", "b_c"), name("", "a", "b/c"), name("", "a", "\u00e4"),
+                                name("", "a", QByteArray(80, 'x').constData()), name("", "a", QByteArray(81, 'x').constData())};
+    for (const QString &value : tricky) {
+        QVERIFY(value.size() <= 48);
+        for (const QChar c : value)
+            QVERIFY(c.unicode() < 128 && (c.isLetterOrNumber() || c == u'_' || c == u'-'));
+        names.insert(value);
+    }
+    QCOMPARE(names.size(), tricky.size());
+}
+
+void UnitTest::mcpArguments()
+{
+    const QByteArray schema = R"({"type":"object","required":["path"],"additionalProperties":false,"properties":{
+        "path":{"type":"string"},"mode":{"enum":["r","w"]},"lines":{"type":"array","items":{"type":"integer"}}}})";
+    const auto ok = [&](const char *json) { return mcppolicy::checkArguments(schema, json).isEmpty(); };
+    QVERIFY(ok(R"({"path":"a"})"));
+    QVERIFY(ok(R"({"path":"a","mode":"r","lines":[1,2]})"));
+    QVERIFY(!ok(R"({})"));
+    QVERIFY(!ok(R"({"path":1})"));
+    QVERIFY(!ok(R"({"path":"a","mode":"x"})"));
+    QVERIFY(!ok(R"({"path":"a","lines":["1"]})"));
+    QVERIFY(!ok(R"({"path":"a","other":1})"));
+    QVERIFY(!ok("[]"));
+    QVERIFY(!ok(QByteArray("{\"path\":" + QByteArray(5000, '[')).constData()));
+    QVERIFY(mcppolicy::checkArguments("{}", R"({"x":1})").isEmpty()); // nothing known, nothing to object to
+}
+
+void UnitTest::fileNames_data()
+{
+    QTest::addColumn<QString>("name");
+    QTest::addColumn<QString>("expected");
+    QTest::newRow("plain") << QStringLiteral("report v1.2.pdf") << QStringLiteral("report v1.2.pdf");
+    QTest::newRow("traversal") << QStringLiteral("../../etc/passwd") << QStringLiteral("passwd");
+    QTest::newRow("windows path") << QStringLiteral("C:\\Windows\\x.dll") << QStringLiteral("x.dll");
+    QTest::newRow("drive") << QStringLiteral("C:x.dll") << QStringLiteral("C_x.dll");
+    QTest::newRow("stream") << QStringLiteral("a.txt:hidden") << QStringLiteral("a.txt_hidden");
+    QTest::newRow("nul") << QString(QStringLiteral("a") + QChar(0) + QStringLiteral(".txt")) << QStringLiteral("a.txt");
+    QTest::newRow("device") << QStringLiteral("NUL.txt") << QStringLiteral("_NUL.txt");
+    QTest::newRow("device with space") << QStringLiteral("com1 .txt") << QStringLiteral("_com1 .txt");
+    QTest::newRow("dots") << QStringLiteral("..") << QStringLiteral("file");
+    QTest::newRow("trailing") << QStringLiteral("a.exe. . ") << QStringLiteral("a.exe");
+    QTest::newRow("reversed") << QString(QStringLiteral("a") + QChar(0x202e) + QStringLiteral("gpj.exe"))
+                              << QStringLiteral("agpj.exe");
+    QTest::newRow("long") << QString(QString(300, u'x') + QStringLiteral(".gguf"))
+                          << QString(QString(145, u'x') + QStringLiteral(".gguf"));
+}
+
+void UnitTest::fileNames()
+{
+    QFETCH(QString, name);
+    QFETCH(QString, expected);
+    QCOMPARE(transfer::safeFileName(name), expected);
+}
+
+void UnitTest::fileFrames()
+{
+    const QUuid id = QUuid::createUuid();
+    const qint64 offset = 5LL * 1024 * 1024 * 1024;
+    const QByteArray frame = transfer::encodeChunk(id, offset, "abc");
+    const auto chunk = transfer::decodeChunk(frame);
+    QVERIFY(chunk);
+    QCOMPARE(chunk->id, id);
+    QCOMPARE(chunk->offset, offset);
+    QCOMPARE(chunk->data, QByteArray("abc"));
+    QVERIFY(!transfer::decodeChunk(frame.left(26)));
+    QVERIFY(!transfer::decodeChunk(transfer::encodeChunk(id, 0, QByteArray(transfer::ChunkSize + 1, 'x'))));
+    QVERIFY(!transfer::decodeChunk(transfer::encodeChunk(id, -1, "x")));
+    QByteArray version = frame;
+    version[0] = 2;
+    QVERIFY(!transfer::decodeChunk(version));
+    QCOMPARE(transfer::parseSize(QStringLiteral("5368709120")), std::optional(offset));
+    for (const char *bad : {"", "-1", "1.5", "+1", "99999999999999999999", "9223372036854775807", "1\n"})
+        QVERIFY(!transfer::parseSize(QString::fromLatin1(bad)));
+    QVERIFY(!transfer::parseSize(5));
 }
 
 QTEST_GUILESS_MAIN(UnitTest)

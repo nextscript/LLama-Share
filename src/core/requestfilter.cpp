@@ -8,22 +8,8 @@
 
 using json = nlohmann::ordered_json;
 
-namespace {
-
-struct Reject {
-    int status;
-    QString code;
-    QString message;
-};
-
-[[noreturn]] void reject(const QString &message, const QString &code = QStringLiteral("invalid_request"),
-                         int status = 400)
-{
-    throw Reject{status, code, message};
-}
-
 // Deeply nested JSON would blow the stack during recursive serialization.
-bool depthOk(const QByteArray &body, int limit)
+bool jsonDepthOk(const QByteArray &body, int limit)
 {
     int depth = 0;
     bool inString = false;
@@ -44,6 +30,20 @@ bool depthOk(const QByteArray &body, int limit)
         }
     }
     return true;
+}
+
+namespace {
+
+struct Reject {
+    int status;
+    QString code;
+    QString message;
+};
+
+[[noreturn]] void reject(const QString &message, const QString &code = QStringLiteral("invalid_request"),
+                         int status = 400)
+{
+    throw Reject{status, code, message};
 }
 
 void copyIf(const json &from, json &to, const char *key, bool (json::*check)() const noexcept)
@@ -138,7 +138,7 @@ json filterTools(const json &tools)
 
 FilterResult filter(const QByteArray &body, const QString &sharedModel, int maxOutputTokens)
 {
-    if (!depthOk(body, 200))
+    if (!jsonDepthOk(body, 200))
         reject(QStringLiteral("JSON is nested too deeply."));
     const json in = json::parse(body.cbegin(), body.cend(), nullptr, false);
     if (!in.is_object())

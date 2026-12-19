@@ -7,12 +7,13 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkReply>
+#include <QRegularExpression>
 
 using protocol::Type;
 
-HostBridge::HostBridge(LlamaServer *server, const QString &model, const ShareLimits &limits,
-                       QObject *parent)
-    : QObject(parent), m_server(server), m_model(model), m_limits(limits)
+HostBridge::HostBridge(LlamaServer *server, InferenceScheduler *scheduler, const QString &model,
+                       const ShareLimits &limits, QObject *parent)
+    : QObject(parent), m_server(server), m_scheduler(scheduler), m_model(model), m_limits(limits)
 {
     setTransport(nullptr, nullptr);
 }
@@ -28,6 +29,17 @@ void HostBridge::setTransport(std::function<void(const QByteArray &)> send,
 {
     m_send = send ? std::move(send) : [](const QByteArray &) {};
     m_canSend = canSend ? std::move(canSend) : [] { return false; };
+}
+
+void HostBridge::setAllowed(bool allowed)
+{
+    m_allowed = allowed;
+    if (allowed)
+        return;
+    const QList<quint32> ids = m_requests.keys();
+    for (const quint32 id : ids)
+        failRequest(id, 403, QStringLiteral("not_permitted"),
+                    QStringLiteral("The host has withdrawn your access to the model."));
 }
 
 int HostBridge::activeCount() const
@@ -77,7 +89,6 @@ void HostBridge::handleFrame(const protocol::Frame &frame)
             remove(frame.id);
             if (wasActive)
                 checkSlot(0, ++m_slotGeneration);
-            startNext();
         }
         return;
     default:
@@ -121,6 +132,11 @@ void HostBridge::beginRequest(const protocol::Frame &frame)
         refuse(405, QStringLiteral("method_not_allowed"), QStringLiteral("Method not allowed."));
         return;
     }
+    if (!m_allowed) {
+        refuse(403, QStringLiteral("not_permitted"),
+               QStringLiteral("The host has not given you access to the model."));
+        return;
+    }
     const qint64 length = head[QLatin1String("length")].toInteger(-1);
     if (length < 0 || length > m_limits.maxRequestBytes) {
         refuse(413, QStringLiteral("request_too_large"),
@@ -129,8 +145,12 @@ void HostBridge::beginRequest(const protocol::Frame &frame)
         return;
     }
     // The upload already takes a slot so that memory use stays bounded.
-    if (m_requests.size() >= m_limits.maxActive + m_limits.maxQueued) {
-        refuse(429, QStringLiteral("queue_full"), QStringLiteral("The host's queue is full."));
+    const auto admission = m_scheduler->admit(this, frame.id);
+    if (admission != InferenceScheduler::Admission::Ok) {
+        refuse(429, QStringLiteral("queue_full"),
+               admission == InferenceScheduler::Admission::Full
+                   ? QStringLiteral("The host's queue is full.")
+                   : QStringLiteral("You already have too many requests waiting at the host."));
         return;
     }
     Request request;
@@ -156,21 +176,25 @@ void HostBridge::finishUpload(quint32 id)
     }
     it->body = result.body;
     it->state = State::Waiting;
-    m_waiting.append(id);
-    startNext();
-}
-
-void HostBridge::startNext()
-{
-    while (!m_waiting.isEmpty() && activeCount() < m_limits.maxActive)
-        startUpstream(m_waiting.takeFirst());
+    it->clock.start();
+    m_scheduler->enqueue(
+        this, id, [this, id] { startUpstream(id); },
+        [this, id] {
+            failRequest(id, 503, QStringLiteral("queue_timeout"),
+                        QStringLiteral("The request waited too long in the host's queue."));
+        });
     Q_EMIT countsChanged();
 }
 
 void HostBridge::startUpstream(quint32 id)
 {
-    Request &request = m_requests[id];
+    const auto it = m_requests.find(id);
+    if (it == m_requests.end())
+        return;
+    Request &request = *it;
     request.state = State::Active;
+    request.queuedMs = request.clock.restart();
+    Q_EMIT countsChanged();
 
     QNetworkRequest upstream = m_server->request(QStringLiteral("/v1/chat/completions"));
     upstream.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
@@ -200,7 +224,6 @@ void HostBridge::pumpReply(quint32 id)
             if (reply->isFinished()) {
                 failRequest(id, 502, QStringLiteral("upstream_unreachable"),
                             QStringLiteral("The host's llama.cpp server is unreachable."));
-                startNext();
             }
             return;
         }
@@ -208,10 +231,13 @@ void HostBridge::pumpReply(quint32 id)
             // Do not pass this on: the agent would otherwise think its own token is wrong.
             failRequest(id, 502, QStringLiteral("upstream_rejected"),
                         QStringLiteral("The host's llama.cpp server rejected the request."));
-            startNext();
             return;
         }
         it->headSent = true;
+        if (m_stats) {
+            m_stats->lastQueueMs = it->queuedMs;
+            m_stats->lastFirstByteMs = it->clock.elapsed();
+        }
         m_send(protocol::encode(
             Type::ResponseHead, id,
             QJsonObject{{QStringLiteral("status"), status},
@@ -229,9 +255,9 @@ void HostBridge::pumpReply(quint32 id)
         if (it->sentBytes > m_limits.maxResponseBytes) {
             failRequest(id, 502, QStringLiteral("response_too_large"),
                         QStringLiteral("The response exceeds the host's output limit."));
-            startNext();
             return;
         }
+        it->tail = (it->tail + chunk).right(4096);
         m_send(protocol::encode(Type::ResponseBody, id, chunk));
     }
 
@@ -246,9 +272,17 @@ void HostBridge::pumpReply(quint32 id)
                     QStringLiteral("The llama.cpp server's response was interrupted."));
     } else {
         m_send(protocol::encode(Type::ResponseEnd, id));
+        if (m_stats) {
+            ++m_stats->requests;
+            m_stats->lastTotalMs = it->clock.elapsed();
+            static const QRegularExpression prompt(QStringLiteral("\"prompt_tokens\":\\s*(\\d{1,12})"));
+            static const QRegularExpression completion(QStringLiteral("\"completion_tokens\":\\s*(\\d{1,12})"));
+            const QString tail = QString::fromUtf8(it->tail);
+            m_stats->promptTokens += prompt.match(tail).captured(1).toLongLong();
+            m_stats->completionTokens += completion.match(tail).captured(1).toLongLong();
+        }
         remove(id);
     }
-    startNext();
 }
 
 void HostBridge::resume()
@@ -267,7 +301,7 @@ void HostBridge::failRequest(quint32 id, int status, const QString &code, const 
 void HostBridge::remove(quint32 id)
 {
     const Request request = m_requests.take(id);
-    m_waiting.removeAll(id);
+    m_scheduler->release(this, id);
     if (request.reply) {
         // abort() closes the TCP connection; that is how llama-server notices the cancellation.
         request.reply->disconnect(this);
@@ -280,6 +314,7 @@ void HostBridge::remove(quint32 id)
 void HostBridge::shutdown(const QString &message)
 {
     m_shutDown = true;
+    m_scheduler->releaseAll(this);
     const QList<quint32> ids = m_requests.keys();
     for (const quint32 id : ids)
         failRequest(id, 503, QStringLiteral("share_ended"), message);
@@ -288,6 +323,7 @@ void HostBridge::shutdown(const QString &message)
 void HostBridge::dropAll()
 {
     m_shutDown = true;
+    m_scheduler->releaseAll(this);
     const QList<quint32> ids = m_requests.keys();
     for (const quint32 id : ids)
         remove(id);
@@ -297,10 +333,10 @@ void HostBridge::checkSlot(int attempt, int generation)
 {
     // If the next request starts in the meantime, it rightly occupies the slot: the check then ends.
     QTimer::singleShot(250, this, [this, attempt, generation] {
-        if (generation != m_slotGeneration || activeCount() > 0)
+        if (generation != m_slotGeneration || m_scheduler->active() > 0)
             return;
         m_server->fetchIdle(m_model, [this, attempt, generation, guard = QPointer(this)](std::optional<bool> idle) {
-            if (!guard || generation != m_slotGeneration || activeCount() > 0 || !idle)
+            if (!guard || generation != m_slotGeneration || m_scheduler->active() > 0 || !idle)
                 return;
             if (*idle)
                 Q_EMIT slotChecked(true);

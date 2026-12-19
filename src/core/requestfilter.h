@@ -18,3 +18,6 @@ struct FilterResult {
 
 FilterResult filterChatRequest(const QByteArray &body, const QString &sharedModel,
                                int maxOutputTokens);
+
+// false if brackets are nested deeper than limit. Check before parsing foreign JSON.
+bool jsonDepthOk(const QByteArray &body, int limit);

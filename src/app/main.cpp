@@ -30,6 +30,8 @@ int main(int argc, char **argv)
         window.showClient(invitation);
     else if (parser.isSet(host))
         window.showHost();
+    else
+        window.showLast();
     window.show();
     return app.exec();
 }

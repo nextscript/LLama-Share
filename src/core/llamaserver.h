@@ -33,8 +33,8 @@ public:
     using ModelsCallback = std::function<void(const QList<LlamaModel> &, const QString &error)>;
     void fetchModels(ModelsCallback callback);
 
-    // Context size of a slot from /props, otherwise 0.
-    void fetchContextSize(const QString &model, std::function<void(int)> callback);
+    // Context size of a slot and number of slots from /props, otherwise 0.
+    void fetchProps(const QString &model, std::function<void(int context, int slotCount)> callback);
 
     // true = no slot is working, false = busy, empty = build does not offer /slots.
     void fetchIdle(const QString &model, std::function<void(std::optional<bool>)> callback);

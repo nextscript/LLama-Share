@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QHash>
 #include <QObject>
 #include <QPointer>
 #include <QTcpServer>
@@ -18,6 +19,7 @@ public:
     QByteArray method() const { return m_method; }
     QByteArray path() const { return m_path; }
     const QByteArray &body() const { return m_body; }
+    QByteArray header(const QByteArray &lowerCaseName) const { return m_headers.value(lowerCaseName); }
     void clearBody() { m_body = QByteArray(); }
 
     void respond(int status, const QByteArray &contentType, const QByteArray &body,
@@ -25,7 +27,7 @@ public:
     void respondError(int status, const QString &code, const QString &message);
 
     // Chunked response. Without finish() the agent sees an aborted response.
-    void begin(int status, const QByteArray &contentType);
+    void begin(int status, const QByteArray &contentType, const QByteArray &extraHeaders = {});
     void write(const QByteArray &data);
     void finish();
     void abort();
@@ -54,6 +56,7 @@ private:
     QByteArray m_buffer;
     QByteArray m_method;
     QByteArray m_path;
+    QHash<QByteArray, QByteArray> m_headers;
     QByteArray m_body;
     qint64 m_contentLength = 0;
     bool m_chunkedBody = false;
@@ -80,6 +83,8 @@ public:
 
     void setToken(const QByteArray &token) { m_token = token; }
     void setMaxBodyBytes(qint64 bytes) { m_maxBody = bytes; }
+    // Name of the environment variable in the message about a wrong token.
+    void setTokenVariable(const QString &name) { m_tokenVariable = name; }
 
 Q_SIGNALS:
     void requestReady(HttpExchange *exchange);
@@ -90,6 +95,7 @@ private:
 
     QTcpServer m_server;
     QByteArray m_token;
+    QString m_tokenVariable = QStringLiteral("LLAMA_SHARE_TOKEN");
     qint64 m_maxBody = 16LL * 1024 * 1024;
     quint16 m_port = 0;
     int m_connections = 0;

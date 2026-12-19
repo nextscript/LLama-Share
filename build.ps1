@@ -35,6 +35,7 @@ if (-not $NoDeploy) {
         Invoke-Step 'windeployqt' { & "$QtDir\bin\windeployqt.exe" --release --no-translations --no-opengl-sw --no-system-d3d-compiler --no-system-dxc-compiler --verbose 0 "$dist\$exe" }
     }
     Copy-Item "$PSScriptRoot\guest\*" $dist # start script for the guest
+    Copy-Item "$PSScriptRoot\LICENSE", "$PSScriptRoot\THIRD-PARTY-NOTICES.md" $dist
     # One ZIP for host and guest, with everything in a LlamaShare folder.
     $package = Join-Path $BuildDir 'package'
     $zip = Join-Path $PSScriptRoot 'LlamaShare.zip'

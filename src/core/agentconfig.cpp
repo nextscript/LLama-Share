@@ -1,5 +1,10 @@
 #include "agentconfig.h"
 
+#include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
+#include <QSaveFile>
+
 #include <nlohmann/json.hpp>
 
 namespace agentconfig {
@@ -47,12 +52,69 @@ QString ohMyPi(const Provider &p)
              QString::number(p.contextTokens), QString::number(p.maxOutputTokens));
 }
 
-QString powerShellTokenCommand(const QByteArray &token, bool permanent)
+QString powerShellTokenCommand(const QByteArray &token, bool permanent, const char *variable)
 {
     const QString format = permanent
         ? QStringLiteral("$env:%1 = '%2'; [Environment]::SetEnvironmentVariable('%1', '%2', 'User')")
         : QStringLiteral("$env:%1 = '%2'");
-    return format.arg(QLatin1String(TokenVariable), QString::fromLatin1(token));
+    return format.arg(QLatin1String(variable), QString::fromLatin1(token));
+}
+
+QString mcpConfigPath(Agent agent)
+{
+    const QString custom = qEnvironmentVariable("PI_CODING_AGENT_DIR"); // both know this variable
+    const QString folder = !custom.isEmpty() ? QDir::fromNativeSeparators(custom)
+                                             : QDir::homePath() + (agent == Agent::Pi ? QStringLiteral("/.pi/agent")
+                                                                                      : QStringLiteral("/.omp/agent"));
+    return folder + QStringLiteral("/mcp.json");
+}
+
+static json mcpServer(Agent agent, const QString &url)
+{
+    json entry;
+    if (agent == Agent::OhMyPi)
+        entry["type"] = "http";
+    entry["url"] = url.toStdString();
+    entry["headers"] = json{{"Authorization", std::string("Bearer ${") + McpTokenVariable + "}"}};
+    return entry;
+}
+
+QString mcpEntry(Agent agent, const QString &url)
+{
+    const json root{{"mcpServers", json{{ProviderId, mcpServer(agent, url)}}}};
+    return QString::fromStdString(root.dump(2)) + u'\n';
+}
+
+QByteArray mergeMcpConfig(const QByteArray &existing, Agent agent, const QString &url, QString *error)
+{
+    json root = existing.trimmed().isEmpty() ? json::object()
+                                             : json::parse(existing.cbegin(), existing.cend(), nullptr, false);
+    if (!root.is_object() || (root.contains("mcpServers") && !root["mcpServers"].is_object())) {
+        *error = QStringLiteral("The existing file is not plain JSON and is not changed. Please add the entry by hand.");
+        return {};
+    }
+    error->clear();
+    root["mcpServers"][ProviderId] = mcpServer(agent, url);
+    return QByteArray::fromStdString(root.dump(2)) + '\n';
+}
+
+bool writeWithBackup(const QString &path, const QByteArray &content, QString *backup, QString *error)
+{
+    backup->clear();
+    if (QFile::exists(path)) {
+        *backup = path + QStringLiteral(".backup-") + QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
+        if (!QFile::copy(path, *backup)) {
+            *error = QStringLiteral("The backup could not be created. Nothing was changed.");
+            return false;
+        }
+    }
+    QSaveFile file(path);
+    if (!QDir().mkpath(QFileInfo(path).path()) || !file.open(QIODevice::WriteOnly)
+        || file.write(content) != content.size() || !file.commit()) {
+        *error = QStringLiteral("The file could not be written: %1").arg(file.errorString());
+        return false;
+    }
+    return true;
 }
 
 } // namespace agentconfig

@@ -3,6 +3,12 @@ add_library(llamashare_ui STATIC
     appsettings.h appsettings.cpp
     settingsdialog.h settingsdialog.cpp
     tunnel.h tunnel.cpp
+    appcontext.h appcontext.cpp
+    modepage.h modepage.cpp
+    mcpdialogs.h mcpdialogs.cpp
+    mcppage.h mcppage.cpp
+    filespage.h filespage.cpp
+    guestdialog.h guestdialog.cpp
     hostpage.h hostpage.cpp
     clientpage.h clientpage.cpp
     mainwindow.h mainwindow.cpp)

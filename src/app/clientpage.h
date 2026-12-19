@@ -1,44 +1,55 @@
 #pragma once
 
-#include "appsettings.h"
 #include "clientsession.h"
+#include "modepage.h"
 
-#include <QWidget>
+#include <QTimer>
 
+class QCheckBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
 class QSpinBox;
-namespace theme { class PageHeader; }
+namespace theme { class Badge; class ElideLabel; }
 
-class ClientPage : public QWidget
+class ClientPage : public ModePage
 {
     Q_OBJECT
 public:
-    explicit ClientPage(AppSettings *settings, QWidget *parent = nullptr);
+    explicit ClientPage(AppContext *context, QWidget *parent = nullptr);
+    ~ClientPage() override;
 
     ClientSession *session() { return &m_session; }
     bool isBusy() const;
     void setInvitation(const QString &link); // only fills in the field, does not connect on its own
+    void resumeSaved();                      // after an app restart, only if it was connected and remembered
 
 Q_SIGNALS:
-    void settingsRequested();
-    void switchRequested();
+    void busyChanged();
 
 private:
+    ClientConfig makeConfig();
     void connectToHost();
+    void connectAgain();
+    void disconnectFromHost();
+    void saveAccess();
     void copyConfig();
+    void applySettings();
     void refresh();
 
-    AppSettings *m_settings;
     ClientSession m_session;
     QString m_error;
+    QTimer m_countdown;
 
-    theme::PageHeader *m_header;
     QLineEdit *m_link;
     QPushButton *m_connect;
-    QLabel *m_model;
-    QLabel *m_path;
+    QLabel *m_status;
+    QPushButton *m_again;
+    QPushButton *m_disconnect;
+    theme::ElideLabel *m_model;
+    theme::Badge *m_path;
+    QCheckBox *m_autoReconnect;
+    QCheckBox *m_remember;
     QLineEdit *m_api;
     QPushButton *m_copyApi;
     QWidget *m_portRow;
@@ -50,5 +61,4 @@ private:
     QPushButton *m_copyToken;
     QLabel *m_agentHint;
     QLabel *m_notice;
-    QPushButton *m_disconnect;
 };

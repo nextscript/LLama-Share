@@ -15,6 +15,7 @@ QByteArray reasonPhrase(int status)
 {
     switch (status) {
     case 200: return "OK";
+    case 202: return "Accepted";
     case 400: return "Bad Request";
     case 401: return "Unauthorized";
     case 403: return "Forbidden";
@@ -125,6 +126,7 @@ bool HttpExchange::parseHead()
             return bad();
         const QByteArray name = lines[i].left(colon).toLower();
         const QByteArray value = lines[i].mid(colon + 1).trimmed();
+        m_headers.insert(name, value);
         if (name == "host") {
             if (std::exchange(hostSeen, true))
                 return bad();
@@ -156,8 +158,8 @@ bool HttpExchange::parseHead()
     if (m_server->m_token.isEmpty() || authorization.left(7).toLower() != "bearer "
         || !constantTimeEquals(authorization.mid(7).trimmed(), m_server->m_token)) {
         refuse(401, QStringLiteral("invalid_api_key"),
-               QStringLiteral("The local API token is missing or wrong. It is stored in the "
-                              "environment variable LLAMA_SHARE_TOKEN and changes with every session."));
+               QStringLiteral("The local API token is missing or wrong. It belongs in the environment "
+                              "variable %1. Llama Share shows the current one.").arg(m_server->m_tokenVariable));
         return false;
     }
     if (m_contentLength > m_server->m_maxBody) {
@@ -242,18 +244,20 @@ void HttpExchange::respondError(int status, const QString &code, const QString &
         extra = "WWW-Authenticate: Bearer\r\n";
     else if (status == 429)
         extra = "Retry-After: 5\r\n";
+    else if (status == 503)
+        extra = "Retry-After: 3\r\n";
     respond(status, "application/json; charset=utf-8", protocol::openAiError(status, code, message),
             extra);
 }
 
-void HttpExchange::begin(int status, const QByteArray &contentType)
+void HttpExchange::begin(int status, const QByteArray &contentType, const QByteArray &extraHeaders)
 {
     if (m_responseDone || m_headersSent || !m_socket)
         return;
     m_headersSent = true;
     m_socket->write("HTTP/1.1 " + QByteArray::number(status) + ' ' + reasonPhrase(status)
                     + "\r\nContent-Type: " + safeHeaderValue(contentType)
-                    + "\r\nCache-Control: no-store\r\nConnection: close\r\n"
+                    + "\r\nCache-Control: no-store\r\nConnection: close\r\n" + extraHeaders
                     + (m_http10 ? QByteArray() : QByteArray("Transfer-Encoding: chunked\r\n"))
                     + "\r\n");
 }

@@ -40,16 +40,23 @@ try {
     $tunnel = Start-Process $cloudflared "tunnel --no-autoupdate --url http://127.0.0.1:$Port" -NoNewWindow -PassThru -RedirectStandardError $log
 
     Write-Host 'Waiting for the tunnel ...'
-    $name = $null; $ready = $false
-    $deadline = (Get-Date).AddSeconds(60)
+    $name = $null; $ready = $false; $good = 0
+    $deadline = (Get-Date).AddSeconds(120)
+    $server = Resolve-DnsName 'trycloudflare.com' -Type NS -DnsOnly -ErrorAction SilentlyContinue | Where-Object NameHost | Select-Object -First 1 -ExpandProperty NameHost
+    if (-not $server) { $server = '1.1.1.1' }
     while (-not $ready -and (Get-Date) -lt $deadline) {
         Start-Sleep 1
         if ($tunnel.HasExited) { break }
         $text = [string](Get-Content $log -Raw -ErrorAction SilentlyContinue)
         if ($text -match 'https://([a-z0-9]+(?:-[a-z0-9]+)+\.trycloudflare\.com)') { $name = $Matches[1] }
-        # Ask 1.1.1.1 first: the regular DNS would remember a premature query as "does not exist".
+        # Ask Cloudflare's own name server: others would remember a premature query as "does not exist".
         if ($name -and $text -match 'Registered tunnel connection') {
-            $ready = [bool](Resolve-DnsName $name -Server 1.1.1.1 -Type A -DnsOnly -ErrorAction SilentlyContinue)
+            $found = [bool](Resolve-DnsName $name -Server $server -Type A -DnsOnly -ErrorAction SilentlyContinue)
+            # Through the tunnel without DNS: 502 comes from our own service, 530 means the tunnel is not known yet.
+            $code = [int](& curl.exe -s -o NUL -w '%{http_code}' --max-time 4 --connect-to "${name}:443:trycloudflare.com:443" "https://$name/")
+            # A new tunnel comes and goes for a while, so it has to work several times in a row.
+            if ($found -and $code -gt 0 -and $code -lt 520) { $good++ } else { $good = 0 }
+            $ready = $good -ge 5
         }
     }
     if (-not $ready) {

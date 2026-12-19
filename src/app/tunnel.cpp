@@ -49,24 +49,19 @@ QString findProgram()
 Tunnel::Tunnel(QObject *parent) : QObject(parent)
 {
     m_poll.setInterval(1s);
-    connect(&m_poll, &QTimer::timeout, this, &Tunnel::checkDns);
+    connect(&m_poll, &QTimer::timeout, this, &Tunnel::checkReachable);
     m_timeout.setSingleShot(true);
     m_timeout.setInterval(60s);
     connect(&m_timeout, &QTimer::timeout, this,
             [this] { fail(QStringLiteral("The Cloudflare tunnel could not be established. Please try again.")); });
     connect(&m_dns, &QDnsLookup::finished, this, [this] {
-        if (m_state != State::Starting || m_url.isEmpty())
+        if (m_state != State::Starting || m_pending == 0)
             return;
-        // If the network blocks 1.1.1.1, carry on anyway after a short wait.
-        const bool found = m_dns.error() == QDnsLookup::NoError && !m_dns.hostAddressRecords().isEmpty();
-        if (!found && m_dnsWait.elapsed() < 20000)
-            return;
-        m_poll.stop();
-        m_timeout.stop();
-        m_state = State::Ready;
-        m_status.clear();
-        Q_EMIT changed();
-        Q_EMIT ready();
+        if (m_dns.error() == QDnsLookup::NotFoundError)
+            m_missing = true;
+        else if (m_dns.error() == QDnsLookup::NoError && !m_dns.hostAddressRecords().isEmpty())
+            m_seen = true;
+        probed();
     });
 }
 
@@ -169,6 +164,11 @@ void Tunnel::launch(const QString &program)
             return;
         }
         readLog();
+        if (m_log.contains("status 429") || m_log.contains("429 Too Many Requests")) {
+            fail(QStringLiteral("Cloudflare accepts no further tunnels from this network at the moment. "
+                                "Please try again in a few minutes."));
+            return;
+        }
         // The last error line from cloudflared explains the cause best.
         static const QRegularExpression line(QStringLiteral("(?:ERR|failed)[^\\r\\n]*"));
         QString detail;
@@ -195,6 +195,7 @@ void Tunnel::launch(const QString &program)
             fail(QStringLiteral("A DNS filter on your network (e.g. Pi-hole or AdGuard) is blocking trycloudflare.com. "
                                 "Please allow it there, including subdomains."));
     });
+    findNameServer();
     m_timeout.start();
     setStatus(QStringLiteral("Establishing Cloudflare tunnel …"));
     m_process->start(program, {QStringLiteral("tunnel"), QStringLiteral("--no-autoupdate"), QStringLiteral("--url"),
@@ -204,8 +205,21 @@ void Tunnel::launch(const QString &program)
 void Tunnel::readLog()
 {
     const QByteArray text = m_process->readAll();
+    if (m_state == State::Ready) {
+        // cloudflared reconnects on its own and keeps the address.
+        bool disrupted = m_disrupted;
+        for (const QByteArray &line : text.split('\n')) {
+            if (line.contains("Registered tunnel connection"))
+                disrupted = false;
+            else if (line.contains("Retrying connection") || line.contains("Connection terminated")
+                     || line.contains("Unregistered tunnel connection"))
+                disrupted = true;
+        }
+        if (std::exchange(m_disrupted, disrupted) != disrupted)
+            Q_EMIT changed();
+    }
     if (m_state != State::Starting)
-        return; // after that just drain the pipe
+        return;
     m_log = (m_log + text).right(64 * 1024);
     if (m_url.isEmpty()) {
         static const QRegularExpression address(
@@ -216,20 +230,140 @@ void Tunnel::readLog()
     }
     m_registered = m_registered || m_log.contains("Registered tunnel connection");
     if (!m_url.isEmpty() && m_registered && !m_poll.isActive()) {
-        m_dnsWait.start();
+        m_timeout.stop(); // the rest is only a matter of DNS
+        m_wait.start();
         m_poll.start();
+        setStatus(QStringLiteral("Waiting until the address is known on the internet …"));
     }
 }
 
-void Tunnel::checkDns()
+void Tunnel::findNameServer()
 {
-    if (!m_dns.isFinished() && m_dns.type() == QDnsLookup::A && !m_dns.name().isEmpty())
+    m_nameServers.clear();
+    m_edge.clear();
+    m_pending = m_rounds = m_goodRounds = 0;
+    m_answered = false;
+    const auto usable = [](const QHostAddress &address) {
+        return address.protocol() == QAbstractSocket::IPv4Protocol && address != QHostAddress(QHostAddress::AnyIPv4);
+    };
+    m_zone.disconnect(this);
+    connect(&m_zone, &QDnsLookup::finished, this, [this, usable] {
+        for (const QDnsDomainNameRecord &record : m_zone.nameServerRecords()) {
+            QHostInfo::lookupHost(record.value(), this, [this, usable](const QHostInfo &info) {
+                for (const QHostAddress &address : info.addresses()) {
+                    if (usable(address) && !m_nameServers.contains(address))
+                        m_nameServers.append(address);
+                }
+            });
+        }
+    });
+    m_zone.setType(QDnsLookup::NS);
+    m_zone.setName(QStringLiteral("trycloudflare.com"));
+    m_zone.lookup();
+    QHostInfo::lookupHost(QStringLiteral("trycloudflare.com"), this, [this, usable](const QHostInfo &info) {
+        for (const QHostAddress &address : info.addresses()) {
+            if (usable(address)) {
+                m_edge = address;
+                return;
+            }
+        }
+    });
+}
+
+QUrl Tunnel::localUrl() const
+{
+    return m_state == State::Ready ? QUrl(QStringLiteral("ws://127.0.0.1:%1").arg(m_signaling->port())) : QUrl();
+}
+
+// Cloudflare does not publish a new tunnel everywhere at once. For about 20 seconds the name and the
+// way through the tunnel can come and go. So both have to work several times in a row.
+void Tunnel::checkReachable()
+{
+    if (m_pending > 0) {
+        if (m_round.elapsed() < 4000)
+            return;
+        m_pending = 0;
+        m_dns.abort();
+        abortProbes();
+        m_pending = 1; // a missing answer says nothing about the tunnel, judge by the others
+        probed();
+        if (m_state != State::Starting)
+            return;
+    }
+    if (m_wait.elapsed() > (m_answered ? 90000 : 20000)) { // carry on anyway, guests keep trying for a while
+        becomeReady();
         return;
-    // Ask 1.1.1.1 directly: the regular DNS would remember a premature query as "does not exist".
+    }
+    m_round.start();
+    m_seen = m_missing = false;
+    m_pending = m_edge.isNull() ? 1 : 3;
+    // Ask Cloudflare's own name servers: all others would remember a premature query as "does not
+    // exist" for at least a minute, also for guests that use them.
     m_dns.setType(QDnsLookup::A);
     m_dns.setName(m_url.host());
-    m_dns.setNameserver(QHostAddress(QStringLiteral("1.1.1.1")));
+    m_dns.setNameserver(m_nameServers.isEmpty() ? QHostAddress(QStringLiteral("1.1.1.1"))
+                                                : m_nameServers.at(m_rounds++ % m_nameServers.size()));
     m_dns.lookup();
+    if (!m_edge.isNull()) {
+        m_network.clearConnectionCache(); // a new connection may reach a different server
+        probeEdge();
+        probeEdge();
+    }
+}
+
+// Through the tunnel without asking DNS for its name. The signaling service does not answer plain
+// requests, which cloudflared reports as 502. Cloudflare's own 530 means that the tunnel is unknown.
+void Tunnel::probeEdge()
+{
+    QNetworkRequest request(QUrl(QStringLiteral("https://%1/").arg(m_edge.toString())));
+    request.setPeerVerifyName(m_url.host());
+    request.setRawHeader("Host", m_url.host().toLatin1());
+    request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    QNetworkReply *reply = m_network.get(request);
+    m_probes.append(reply);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        m_probes.removeAll(reply);
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (status >= 520)
+            m_missing = true;
+        else if (status > 0)
+            m_seen = true;
+        probed();
+    });
+}
+
+void Tunnel::abortProbes()
+{
+    for (const QPointer<QNetworkReply> &reply : std::exchange(m_probes, {})) {
+        if (reply) {
+            reply->disconnect(this);
+            reply->abort();
+            reply->deleteLater();
+        }
+    }
+}
+
+void Tunnel::probed()
+{
+    if (m_state != State::Starting || m_pending == 0 || --m_pending > 0)
+        return;
+    m_answered = m_answered || m_seen || m_missing;
+    if (m_missing)
+        m_goodRounds = 0;
+    else if (m_seen && ++m_goodRounds >= 5)
+        becomeReady();
+}
+
+void Tunnel::becomeReady()
+{
+    m_poll.stop();
+    m_timeout.stop();
+    m_state = State::Ready;
+    m_status.clear();
+    Q_EMIT changed();
+    Q_EMIT ready();
 }
 
 void Tunnel::setStatus(const QString &text)
@@ -245,9 +379,13 @@ void Tunnel::shutDown()
     m_url.clear();
     m_log.clear();
     m_registered = false;
+    m_disrupted = false;
     m_poll.stop();
     m_timeout.stop();
+    m_pending = 0;
+    abortProbes();
     m_dns.abort();
+    m_zone.abort();
     m_dns.setName(QString());
     if (m_reply) {
         m_reply->disconnect(this);
