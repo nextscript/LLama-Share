@@ -82,7 +82,7 @@ jobs:
         run: |
           app=LlamaShare
           mkdir -p $app/lib $app/plugins/platforms
-          cp build/bin/{LlamaShare,llamashare-cli,llamashare-signaling} LICENSE THIRD-PARTY-NOTICES.md $app/
+          cp build/bin/{LlamaShare,llamashare-cli,llamashare-signaling} $app/
           cp "$QT_ROOT_DIR"/plugins/platforms/libq{xcb,wayland,offscreen}*.so $app/plugins/platforms/
           for dir in tls imageformats iconengines networkinformation platforminputcontexts \
                      xcbglintegrations wayland-shell-integration wayland-decoration-client \
@@ -103,6 +103,7 @@ jobs:
           if ldd $app/LlamaShare $app/plugins/platforms/libqxcb.so | grep -F "$QT_ROOT_DIR"; then exit 1; fi
           QT_QPA_PLATFORM=offscreen $app/LlamaShare --version
           $app/llamashare-cli --version
+          cp LICENSE THIRD-PARTY-NOTICES.md $app/ # only now: ldd above fails on text files
           zip -qry "$ZIP" $app
 
       # ---------- macOS ----------
