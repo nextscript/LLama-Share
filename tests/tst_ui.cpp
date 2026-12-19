@@ -607,10 +607,18 @@ private Q_SLOTS:
             window.resize(440, 560);
             shot(window, "host-narrow");
             QCOMPARE(window.width(), 440);
-            for (QScrollArea *area : host.findChildren<QScrollArea *>())
-                QVERIFY2(area->widget()->minimumSizeHint().width() <= 440,
-                         qPrintable(QStringLiteral("%1 is cut off in narrow windows: %2").arg(QLatin1String(area->widget()->metaObject()->className()))
-                                        .arg(area->widget()->minimumSizeHint().width())));
+            // Also with the wider fonts of other systems.
+            QStringList tooWide;
+            for (QWidget *page : {static_cast<QWidget *>(&host), static_cast<QWidget *>(clients[0].get())}) {
+                for (QScrollArea *area : page->findChildren<QScrollArea *>()) {
+                    const int width = area->widget()->minimumSizeHint().width();
+                    if (width > 440)
+                        tooWide.append(QStringLiteral("%1/%2: %3").arg(QLatin1String(page->metaObject()->className()),
+                                                                       QLatin1String(area->widget()->metaObject()->className()))
+                                           .arg(width));
+                }
+            }
+            QVERIFY2(tooWide.isEmpty(), qPrintable(QStringLiteral("Cut off in narrow windows: ") + tooWide.join(QStringLiteral(", "))));
 
             // Without the signaling service the client keeps trying and says so.
             signaling.reset();

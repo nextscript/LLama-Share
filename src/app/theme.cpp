@@ -273,7 +273,9 @@ QHBoxLayout *cardHeader(QVBoxLayout *card, const char *iconName, const QString &
     auto *row = new QHBoxLayout;
     row->setSpacing(9);
     row->addWidget(iconLabel(iconName, 22, color));
-    row->addWidget(heading(title));
+    auto *text = new ElideLabel(title); // fonts of other systems may be much wider
+    text->setObjectName(QStringLiteral("heading"));
+    row->addWidget(text);
     card->addLayout(row);
     return row;
 }

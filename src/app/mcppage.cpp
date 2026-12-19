@@ -197,7 +197,7 @@ McpPage::McpPage(AppContext *context, bool clientMode, QWidget *parent) : QWidge
     theme::cardHeader(remoteCard, "monitor", u"Tools of connected devices"_s)->addStretch();
     m_remote = addList(remoteCard, m_noRemote = label(QString(), "muted"));
     if (clientMode) {
-        m_shareWithHost = new QCheckBox(u"The host may use the tools I have approved for sharing"_s);
+        m_shareWithHost = new QCheckBox(u"Let the host use the tools I share"_s);
         m_shareWithHost->setObjectName(u"mcpShareWithHost"_s);
         remoteCard->addWidget(m_shareWithHost);
         connect(m_shareWithHost, &QCheckBox::clicked, this, [this](bool on) {
